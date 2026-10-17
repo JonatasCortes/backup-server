@@ -92,63 +92,89 @@ O servidor só cria um retrato se **todos os blobs dele já estiverem guardados*
  
 ```mermaid
 flowchart TD
-    START(["💻 Cliente inicia o backup"])
+    START(["💻 Iniciar backup"])
 
     subgraph P1["① PROPOSTA DO BACKUP"]
         direction TB
-        A1["💻 CLIENTE<br/>Percorrer a pasta e calcular<br/>o hash de cada arquivo"]
-        A2["🌐 SERVIDOR<br/>Receber a proposta<br/><code>POST /v1/backup/propose</code>"]
-        A3["🗄️ SERVIDOR<br/>Identificar os hashes<br/>dos blobs ausentes"]
-        A4(["📋 Retornar a lista<br/>de hashes ausentes"])
+        A1["💻 Cliente<br/>Percorrer a pasta e calcular<br/>o hash de cada arquivo"]
+        A2["🌐 Enviar proposta<br/>POST /v1/backup/propose"]
+        A3["🗄️ Servidor<br/>Identificar os hashes ausentes"]
+        A4(["📋 Retornar hashes ausentes"])
 
         A1 --> A2 --> A3 --> A4
     end
 
-    subgraph P2["② ENVIO DOS BLOBS AUSENTES"]
+    subgraph P2["② ENVIO DOS BLOBS"]
         direction TB
-        B1["💻 CLIENTE<br/>Enviar o conteúdo do blob<br/><code>PUT /v1/blobs/{hash}</code>"]
-        B2["🗄️ SERVIDOR<br/>Calcular novamente o hash<br/>e verificar a integridade"]
-        B3{"O hash calculado<br/>corresponde ao esperado?"}
+        B1["💻 Cliente<br/>Enviar conteúdo do blob<br/>PUT /v1/blobs/{hash}"]
+        B2["🗄️ Servidor<br/>Calcular o hash e verificar<br/>a integridade do conteúdo"]
+        B3{"O hash corresponde<br/>ao esperado?"}
 
-        B4(["Armazenado<br/>201 Created"])
-        B5(["Hash inválido<br/>400 Bad Request"])
-        B6{"Ainda há blobs<br/>ausentes para enviar?"}
+        B4(["✓ SUCESSO<br/>201 Created"])
+        B5(["✗ ERRO<br/>400 Bad Request"])
+
+        B6{"Existem outros blobs<br/>para enviar?"}
+        B7(["SIM<br/>Enviar próximo blob"])
+        B8(["NÃO<br/>Finalizar envio"])
 
         B1 --> B2 --> B3
-        B3 -->|Sim| B4
-        B3 -->|Não| B5
-        B4 --> B6
+        B3 --> B9(["SIM<br/>Hash válido"])
+        B3 --> B10(["NÃO<br/>Hash inválido"])
+        B9 --> B4 --> B6
+        B10 --> B5
+        B6 --> B7
+        B6 --> B8
+        B7 --> B1
     end
 
     subgraph P3["③ CRIAÇÃO DO RETRATO"]
         direction TB
-        C1["💻 CLIENTE<br/>Enviar a lista de arquivos<br/><code>POST /v1/snapshots</code>"]
-        C2["🗄️ SERVIDOR<br/>Verificar se todos os blobs<br/>necessários existem"]
+        C1["💻 Cliente<br/>Enviar lista de arquivos<br/>POST /v1/snapshots"]
+        C2["🗄️ Servidor<br/>Verificar se todos os blobs<br/>necessários existem"]
         C3{"Todos os blobs<br/>estão disponíveis?"}
-        C4(["Retrato criado<br/>201 Created<br/>Retornar ID do retrato"])
-        C5(["Blobs ausentes<br/>409 Conflict<br/>ErrMissingChunks"])
+
+        C4(["SIM<br/>Retrato criado<br/>201 Created<br/>Retornar ID do retrato"])
+        C5(["NÃO<br/>409 Conflict<br/>ErrMissingChunks"])
 
         C1 --> C2 --> C3
-        C3 -->|Sim| C4
-        C3 -->|Não| C5
+        C3 --> C6(["SIM"])
+        C3 --> C7(["NÃO"])
+        C6 --> C4
+        C7 --> C5
     end
 
     START --> A1
-    A4 --> B1
+    A4 --> B11{"Há blobs ausentes?"}
+    B11 --> B12(["SIM"])
+    B11 --> B13(["NÃO"])
+    B12 --> B1
+    B8 --> C1
+    B13 --> C1
 
-    B6 -->|Sim| B1
-    B6 -->|Não| C1
-
-    classDef client fill:#DBEAFE,stroke:#1D4ED8,color:#172554,stroke-width:2px
+    classDef client fill:#DBEAFE,stroke:#2563EB,color:#172554,stroke-width:2px
     classDef server fill:#EDE9FE,stroke:#7C3AED,color:#2E1065,stroke-width:2px
     classDef storage fill:#CCFBF1,stroke:#0F766E,color:#134E4A,stroke-width:2px
-    classDef decision fill:#FEF3C7,stroke:#B45309,color:#78350F,stroke-width:2px
+    classDef decision fill:#FEF3C7,stroke:#D97706,color:#78350F,stroke-width:2px
     classDef success fill:#DCFCE7,stroke:#15803D,color:#14532D,stroke-width:2px
-    classDef error fill:#FEE2E2,stroke:#B91C1C,color:#7F1DE3A8A
+    classDef error fill:#FEE2E2,stroke:#DC2626,color:#7F1D1D,stroke-width:2px
+    classDef yes fill:#BBF7D0,stroke:#16A34A,color:#14532D,stroke-width:2px
+    classDef no fill:#FECACA,stroke:#DC2626,color:#7F1D1D,stroke-width:2px
+    classDef info fill:#E0F2FE,stroke:#0284C7,color:#0C4A6E,stroke-width:2px
+
+    class START,A1,A2,B1,C1 client
+    class A3,B2,C2 server
+    class B3,B6,C3,B11 decision
+    class A4 info
+    class B4,C4 success
+    class B5,C5 error
+    class B7,B9,C6,B12 yes
+    class B8,B10,C7,B13 no
+
+    style P1 fill:#EFF6FF,stroke:#60A5FA,stroke-width:2px,color:#1E3A8A
     style P2 fill:#F5F3FF,stroke:#A78BFA,stroke-width:2px,color:#4C1D95
     style P3 fill:#F0FDF4,stroke:#4ADE80,stroke-width:2px,color:#14532D
 
-    linkStyle default stroke:#475569,stroke-width:2px
+    linkStyle default stroke:#64748B,stroke-width:2px
 ```
  
 1. O cliente percorre a pasta, calcula o hash de cada arquivo e pergunta ao servidor: "destes hashes, quais você não tem?".
