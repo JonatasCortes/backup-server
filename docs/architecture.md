@@ -55,13 +55,15 @@ backup-server/
 │
 ├── go.mod
 ├── main.go                ← parâmetros, liga tudo e encerra com Ctrl+C
+├── main_test.go
 ├── e2e_test.go            ← teste ponta a ponta (servidor real, HTTP real)
 │
 ├── model/                 ← tipos e regras de validação (sem disco, sem HTTP)
 │   ├── errors.go
 │   ├── member.go
 │   ├── blob.go
-│   ├── snapshot.go
+│   ├── snapshot.go        ← tipos do retrato e formato do ID
+│   ├── validate.go        ← regras dos campos de um retrato
 │   └── *_test.go
 │
 ├── storage/               ← tudo que lê e grava em disco
@@ -103,34 +105,23 @@ Esta regra evita dependências circulares e permite que várias pessoas trabalhe
  
 ```mermaid
 flowchart TD
-    MAIN["main.go<br/>Ponto de entrada"]
-    API["api/<br/>Camada HTTP"]
-    CONSOLE["console/<br/>Interface de terminal"]
-    STORAGE["storage/<br/>Persistência e arquivos"]
-    MODEL["model/<br/>Tipos e regras compartilhadas"]
-
-    MAIN --> API
-    MAIN --> CONSOLE
-    MAIN --> STORAGE
-
-    API --> STORAGE
-    CONSOLE --> STORAGE
-
-    API --> MODEL
-    CONSOLE --> MODEL
-    STORAGE --> MODEL
-
-    classDef entry fill:#FDE68A,stroke:#B45309,color:#78350F,stroke-width:3px
-    classDef layer fill:#BFDBFE,stroke:#1D4ED8,color:#1E3A8A,stroke-width:2px
-    classDef disk fill:#BBF7D0,stroke:#15803D,color:#14532D,stroke-width:2px
-    classDef types fill:#E9D5FF,stroke:#7E22CE,color:#581C87,stroke-width:2px
-
-    class MAIN entry
-    class API,CONSOLE layer
-    class STORAGE disk
-    class MODEL types
-
-    linkStyle default stroke:#64748B,stroke-width:2px
+    main["main.go"] --> api["api/"]
+    main --> console["console/"]
+    main --> storage["storage/"]
+    api --> storage
+    console --> storage
+    api --> model["model/"]
+    console --> model
+    storage --> model
+ 
+    classDef entry fill:#fde68a,stroke:#b45309,color:#000
+    classDef layer fill:#bfdbfe,stroke:#1d4ed8,color:#000
+    classDef disk fill:#bbf7d0,stroke:#15803d,color:#000
+    classDef types fill:#e9d5ff,stroke:#7e22ce,color:#000
+    class main entry
+    class api,console layer
+    class storage disk
+    class model types
 ```
  
 * `model` não importa nenhum outro pacote do projeto.
@@ -211,4 +202,4 @@ backup-client/
 ```
  
 * A configuração (endereço do servidor e credencial) fica no diretório de configuração do usuário (`os.UserConfigDir()`), em um arquivo com permissão `0600`.
-* As regras de [CONTRIBUTING.md](../CONTRIBUTING.md) valem também para o cliente.
+* As regras de [CONT
