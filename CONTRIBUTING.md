@@ -44,13 +44,15 @@ Em Go, só o que começa com letra **maiúscula** é visível para outros pacote
 Todo item exportado (visível para outros pacotes) tem um comentário curto, em inglês, que começa pelo nome dele e diz o que ele faz. Comente o resto só quando o motivo não for óbvio.
  
 ```go
-// Has reports whether the member already has the blob with the given hash.
-func (b *Blobs) Has(ctx context.Context, memberID, hash string) (bool, error)
+// Missing returns the hashes the member does not have yet, in the order received.
+func (b *Blobs) Missing(ctx context.Context, memberID string, hashes []string) ([]string, error)
 ```
  
 **4. `context.Context` como primeiro parâmetro**
  
 Funções que fazem I/O (disco ou rede) recebem `ctx context.Context` como **primeiro** parâmetro e o repassam para o que chamam. Ele carrega o aviso de cancelamento: se o cliente fechar a conexão no meio de um envio, a função percebe e para, em vez de trabalhar para ninguém.
+ 
+**Exceções:** funções que só mexem na memória (como `Members.List`) ou que fazem uma única gravação curta em disco local (como `WriteFileAtomic`) não recebem `ctx`, porque não há o que cancelar no meio. Nesses casos, a assinatura que a issue define é a que vale.
  
 **5. Erros: devolver, nunca `panic`**
  
@@ -92,7 +94,7 @@ Dados que mudam durante a execução ficam dentro de uma `struct` criada por um 
 O servidor atende cada requisição em uma tarefa própria, e duas tarefas mexendo no mesmo `map` ao mesmo tempo derrubam o programa (`concurrent map writes`). O mutex é uma tranca: só uma tarefa por vez a segura. O `RWMutex` deixa muitas tarefas lerem juntas e uma só escrever.
  
 ```go
-func (m *Members) FindByName(name string) (model.Member, error) {
+func (m *Members) List() []model.Member {
     m.mu.RLock()
     defer m.mu.RUnlock() // runs when the function ends, so the lock is always released
     // ...
@@ -116,7 +118,7 @@ go test -run TestBlobs ./...      # roda só os que têm esse trecho no nome
 ```
  
 > [!NOTE]
-> Antes de enviar, rode também `go test -race ./...` se a sua máquina permitir: ele detecta tarefas mexendo na mesma variável ao mesmo tempo. No Windows ele exige um compilador C (como o `gcc`); se não tiver, não se preocupe, porque o workflow do GitHub roda os testes nos três sistemas.
+> Antes de enviar, rode também `go test -race ./...` se a sua máquina permitir: ele detecta tarefas mexendo na mesma variável ao mesmo tempo. Ele exige `CGO_ENABLED=1` e um compilador C (como o `gcc`); se não tiver, não se preocupe: o workflow do GitHub roda os testes com `-race` no Linux e no macOS a cada Pull Request.
  
 **2. Testes em tabela**
  
@@ -160,6 +162,12 @@ Cubra o que importa, sem caçar todos os casos possíveis:
  
 Casos de fronteira (tamanho zero, o maior valor permitido) só quando a função tem uma regra de limite. Não é preciso testar a biblioteca padrão nem getters triviais.
  
+**5. Nomes de ajudantes e de objetos falsos**
+ 
+Todos os arquivos `_test.go` de uma pasta compartilham os mesmos nomes. Se duas pessoas criarem, em Pull Requests diferentes, uma função `fake` ou `startServer`, o código para de compilar quando os dois forem mesclados. Por isso:
+ 
+* Dê nomes específicos aos ajudantes e aos falsos (`fakeBlobWriter`, e não `fake`). Cada issue já diz os nomes que deve usar.
+* Um ajudante usado por **mais de uma** issue é escrito em uma issue **anterior** (por exemplo, `newTestMember`, da S04), e as outras o reaproveitam.
 ---
  
 ## Fluxo de trabalho
@@ -183,3 +191,4 @@ A equipe pode (e deve) usar IA para escrever e entender código. Combinados:
 * **Você é responsável pelo que envia.** Leia e entenda o código gerado antes de abrir o Pull Request. Se não consegue explicar uma parte, peça à IA que explique, ou pergunte à equipe.
 * **Passe o contexto certo:** cole a issue, o trecho relevante deste guia e, se mexer em mensagens HTTP, o [docs/protocol.md](docs/protocol.md). Peça para respeitar o idioma (código em inglês) e as regras de importação de [docs/architecture.md](docs/architecture.md).
 * **Rode e confira:** `gofmt`, `go vet` e os testes. Código que a IA escreveu "de cabeça" costuma errar nomes de funções da biblioteca padrão ou ignorar erros.
+* **Nunca cole** credenciais, chaves ou dados reais de backup em uma ferramenta de IA.
