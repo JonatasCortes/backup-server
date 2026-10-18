@@ -7,6 +7,7 @@ Este documento mostra com o que o sistema é feito e onde fica cada coisa no có
 * [Tecnologias](#tecnologias)
 * [Estrutura de pastas do servidor](#estrutura-de-pastas-do-servidor)
 * [Quem pode importar quem](#quem-pode-importar-quem)
+* [Quem valida o quê](#quem-valida-o-quê)
 * [Dados em disco](#dados-em-disco)
 * [Simultaneidade](#simultaneidade)
 * [O cliente](#o-cliente)
@@ -37,7 +38,10 @@ Usamos **somente a biblioteca padrão**:
 > [!NOTE]
 > Não usar frameworks web nem bibliotecas externas. Uma dependência externa só entra com justificativa escrita no Pull Request (o que ela resolve e por que a biblioteca padrão não basta).
  
-**Verificação automática:** um workflow do GitHub Actions (`.github/workflows/ci.yml`) roda `gofmt`, `go vet` e `go test ./...` em Linux, Windows e macOS a cada Pull Request. Isso garante que o código funciona nos três sistemas sem depender da máquina de cada pessoa.
+**Verificação automática:** um workflow do GitHub Actions (`.github/workflows/ci.yml`) roda `gofmt`, `go vet`, `go build` e `go test ./...` em Linux, Windows e macOS a cada Pull Request. Isso garante que o código funciona nos três sistemas sem depender da máquina de cada pessoa. No Linux e no macOS, o teste roda também com `-race`, o detector de acessos simultâneos à mesma variável (os testes de simultaneidade só têm valor com ele).
+ 
+> [!NOTE]
+> O programa **não usa CGO**: o `go build` roda com `CGO_ENABLED=0`. Só o passo de teste liga o CGO (`CGO_ENABLED=1`), porque o `-race` do Go exige. O Windows fica de fora do `-race` por depender de um compilador C; como o código é o mesmo nos três sistemas, rodar nos outros dois basta.
  
 ---
  
@@ -67,7 +71,7 @@ backup-server/
 │   └── *_test.go
 │
 ├── storage/               ← tudo que lê e grava em disco
-│   ├── files.go           ← gravação atômica de arquivo
+│   ├── files.go           ← gravação atômica de arquivo e criação de pastas
 │   ├── paths.go           ← caminhos seguros das pastas dos membros
 │   ├── members.go         ← cadastro, autenticação e remoção de membros
 │   ├── blobs.go           ← guarda e lê os blobs
@@ -80,7 +84,7 @@ backup-server/
 │
 └── api/                   ← rotas HTTP
     ├── router.go          ← registra as rotas e as dependências
-    ├── respond.go         ← respostas JSON e tradução de erros
+    ├── respond.go         ← respostas JSON, leitura de JSON e tradução de erros
     ├── auth.go            ← confere o cabeçalho Authorization
     ├── backup.go          ← propose, PUT blob e POST snapshots
     ├── restore.go         ← GET snapshots, GET snapshot, GET blob e DELETE snapshot
@@ -130,6 +134,22 @@ flowchart TD
 * `main.go` importa todos e é quem os conecta.
 > [!TIP]
 > Para o `api` e o `console` serem testados sem disco, cada um declara no próprio arquivo uma **interface** com só os métodos que usa do `storage` (por exemplo, `api.SnapshotStore`). O `main.go` entrega o objeto real do `storage`, e os testes entregam uma versão falsa.
+ 
+---
+ 
+## Quem valida o quê
+ 
+Cada regra de formato mora em **um** lugar só, para mudar uma regra nunca exigir mexer em duas camadas:
+ 
+| Camada | Papel na validação |
+|---|---|
+| `model` | **Define** as regras: `ValidName`, `ValidMemberID`, `ValidMemberKey`, `ValidHash`, `ValidSnapshotID`, `ValidFolderName`, `ValidLabel`, `ValidFilePath` e `ValidateFiles` |
+| `storage` | **Aplica** as regras antes de gravar ou ler qualquer coisa e devolve `model.ErrInvalidInput` (ou `ErrInvalidHash`) quando algo está errado |
+| `api` | Confere só o que o `storage` não enxerga: o cabeçalho `Authorization` e a forma do JSON (um campo **ausente** não é o mesmo que uma lista vazia). Todo `ErrInvalidInput` vira `400 INVALID_REQUEST` |
+| `console` | Não valida: repassa o que foi digitado ao `storage` e traduz o erro |
+ 
+> [!NOTE]
+> A única repetição proposital é a forma da credencial na autenticação (`model.ValidMemberID` e `model.ValidMemberKey` dentro do `api`): ela garante que qualquer credencial malformada receba exatamente a mesma resposta `401`.
  
 ---
  
@@ -202,4 +222,4 @@ backup-client/
 ```
  
 * A configuração (endereço do servidor e credencial) fica no diretório de configuração do usuário (`os.UserConfigDir()`), em um arquivo com permissão `0600`.
-* As regras de [CONT
+* As regras de [CONTRIBUTING.md](../CONTRIBUTING.md) valem também para o cliente.
