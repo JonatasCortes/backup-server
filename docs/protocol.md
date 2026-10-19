@@ -43,6 +43,7 @@ O esquema `Member` não diferencia maiúsculas de minúsculas. O ID e a chave s�
 * Campos desconhecidos em um JSON são ignorados (para um cliente novo não quebrar um servidor antigo).
 * Qualquer endereço que não seja uma rota deste documento responde `404` com `NOT_FOUND`, em JSON.
 * Todas as listas vazias saem como `[]`, nunca como `null`.
+* Valores que o cliente coloca na **URL** devem ser codificados para URL: o ID do retrato (que vem do que o usuário digitou) e o valor de `?folder=` (que pode ter espaços e acentos). Quem monta a requisição usa a função de codificação da sua linguagem, e não concatena texto.
 > [!NOTE]
 > Os hashes dos exemplos deste documento são reais: `9f86d081...` é o SHA-256 do texto `test`, `2cf24dba...` é o de `hello` e `e3b0c442...` é o do conteúdo vazio. Eles aparecem abreviados só para caber na tela. Em uso real, sempre vão completos.
  
@@ -120,6 +121,7 @@ O cliente informa os hashes dos arquivos que quer guardar, e o servidor responde
  
 * `hashes` é obrigatório (ausente ou `null` é erro). Uma lista vazia é válida.
 * `missing` vem na ordem em que os hashes foram enviados e **sem repetições** (dois arquivos iguais geram um só item). Se nada falta, vem `[]`.
+
 **⚠️ Erros:** `UNAUTHORIZED`, `INVALID_REQUEST`
  
 ---
@@ -266,7 +268,7 @@ O `snapshot_id` tem a forma `snap_` seguida de um número inteiro positivo, sem 
  
 🔵 **`GET /v1/blobs/{hash}`**
  
-**📥 Resposta `200 OK`**, com `Content-Type: application/octet-stream`, o cabeçalho `Content-Length` e o conteúdo do arquivo no corpo.
+**📥 Resposta `200 OK`**, com `Content-Type: application/octet-stream`, o cabeçalho `Content-Length` e o conteúdo do arquivo no corpo. O servidor sempre envia o `Content-Length`; o cliente trata a resposta sem ele como erro, pois não conseguiria conferir o tamanho.
  
 **⚠️ Erros:** `UNAUTHORIZED`, `INVALID_REQUEST` (hash malformado), `NOT_FOUND`
  
@@ -292,9 +294,14 @@ O servidor não confia no cliente, e o cliente também não deve confiar cegamen
 |---|---|
 | **Hash do arquivo** | calcular o SHA-256 lendo o arquivo em fluxo, sem carregá-lo inteiro na memória |
 | **Arquivo que muda durante o backup** | se o arquivo mudar entre o cálculo do hash e o envio, o servidor responde `INVALID_HASH`. O cliente deve avisar o usuário e interromper, sem criar o retrato. Rodar o backup de novo resolve |
-| **Conferir ao baixar** | depois de baixar um blob, conferir o SHA-256 e o tamanho (`Content-Length`) **antes** de gravar o arquivo no lugar final |
+| **Conferir ao baixar** | depois de baixar um blob, conferir o SHA-256 e o tamanho (`Content-Length`) **antes** de gravar o arquivo no lugar final. Se a resposta vier sem `Content-Length`, tratar como erro e não gravar nada |
 | **Caminhos ao restaurar** | recusar qualquer `path` absoluto ou com `..`, mesmo que o servidor tenha aceitado. Gravar sempre dentro da pasta de destino escolhida |
 | **Separadores** | guardar e enviar sempre `/` nos caminhos, e converter para o separador do sistema ao gravar (`filepath.FromSlash`) |
 | **O que entra no retrato** | só arquivos comuns. Pastas vazias, links simbólicos, permissões e outros tipos de arquivo ficam de fora, e o cliente deve avisar quando pular algo |
 | **Nomes que colidem** | `Ana.txt` e `ana.txt` são arquivos diferentes no retrato. Ao restaurar em Windows ou macOS (que não diferenciam maiúsculas), um sobrescreve o outro. O MVP não trata esse caso |
 | **Falha no meio do backup** | nenhum retrato é criado. Os blobs já enviados continuam no servidor e não precisam ser reenviados na próxima tentativa |
+| **Tamanho (`size`)** | usar o número de bytes **lidos ao calcular o hash**, para o hash e o tamanho nunca discordarem (o servidor não confere o `size`) |
+| **Listas vazias** | enviar `[]`, nunca `null` (em Go, uma lista `nil` vira `null`) |
+| **Caminhos antes de enviar** | conferir cada caminho com as regras de `files[].path` (veja [Criar um retrato](#criar-um-retrato)). Se algum não for aceito (barra invertida, caractere de controle ou mais de 4096 caracteres), **não enviar nada** e mostrar qual arquivo é o problema: o servidor só responderia `INVALID_REQUEST`, sem dizer qual arquivo foi |
+| **Falha de rede** | o MVP não repete requisições sozinho: mostra o erro e para. O usuário roda o comando de novo |
+| **Segredos** | nunca mostrar a chave, a credencial nem o cabeçalho `Authorization` em lugar nenhum (tela, mensagens de erro ou arquivos de teste) |
