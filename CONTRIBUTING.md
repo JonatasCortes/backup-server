@@ -1,6 +1,6 @@
 # 🤝 Guia de contribuição
  
-Este guia reúne as convenções do servidor e do cliente. Ele é curto de propósito: o objetivo é que o código seja fácil de ler e de testar, sem burocracia. Antes de começar, leia também [docs/architecture.md](docs/architecture.md), que mostra onde fica cada arquivo.
+Este guia reúne as convenções do `backup-server`. O `backup-client` tem um guia próprio, no repositório dele, que segue este nas regras de base. Ele é curto de propósito: o objetivo é que o código seja fácil de ler e de testar, sem burocracia. Antes de começar, leia também [docs/architecture.md](docs/architecture.md), que mostra onde fica cada arquivo.
  
 ## Índice
  
