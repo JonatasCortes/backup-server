@@ -44,7 +44,7 @@ O servidor mostra a **credencial** da Ana (`ID:chave`), uma única vez. Envie-a 
  
 ```
 backup-client login --server http://<endereço-do-servidor>:8080 --credential <ID:chave>
-backup-client backup ~/MinhaPasta
+backup-client backup --path ~/MinhaPasta
 ```
  
 Digite `help` no terminal do servidor para ver todos os comandos.
