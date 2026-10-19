@@ -93,30 +93,30 @@ O servidor só cria um retrato se **todos os blobs dele já estiverem guardados*
 ```mermaid
 flowchart TD
     START(["💻 Iniciar backup"])
-
+ 
     subgraph P1["① PROPOSTA DO BACKUP"]
         direction TB
         A1["💻 Cliente<br/>Percorrer a pasta e calcular<br/>o hash de cada arquivo"]
         A2["🌐 Enviar proposta<br/>POST /v1/backup/propose"]
         A3["🗄️ Servidor<br/>Identificar os hashes ausentes"]
         A4(["📋 Retornar hashes ausentes"])
-
+ 
         A1 --> A2 --> A3 --> A4
     end
-
+ 
     subgraph P2["② ENVIO DOS BLOBS"]
         direction TB
         B1["💻 Cliente<br/>Enviar conteúdo do blob<br/>PUT /v1/blobs/{hash}"]
         B2["🗄️ Servidor<br/>Calcular o hash e verificar<br/>a integridade do conteúdo"]
         B3{"O hash corresponde<br/>ao esperado?"}
-
+ 
         B4(["✓ SUCESSO<br/>201 Created"])
-        B5(["✗ ERRO<br/>400 Bad Request"])
-
+        B5(["✗ ERRO<br/>400 INVALID_HASH"])
+ 
         B6{"Existem outros blobs<br/>para enviar?"}
         B7(["SIM<br/>Enviar próximo blob"])
         B8(["NÃO<br/>Finalizar envio"])
-
+ 
         B1 --> B2 --> B3
         B3 --> B9(["SIM<br/>Hash válido"])
         B3 --> B10(["NÃO<br/>Hash inválido"])
@@ -126,23 +126,23 @@ flowchart TD
         B6 --> B8
         B7 --> B1
     end
-
+ 
     subgraph P3["③ CRIAÇÃO DO RETRATO"]
         direction TB
         C1["💻 Cliente<br/>Enviar lista de arquivos<br/>POST /v1/snapshots"]
         C2["🗄️ Servidor<br/>Verificar se todos os blobs<br/>necessários existem"]
         C3{"Todos os blobs<br/>estão disponíveis?"}
-
+ 
         C4(["SIM<br/>Retrato criado<br/>201 Created<br/>Retornar ID do retrato"])
-        C5(["NÃO<br/>409 Conflict<br/>ErrMissingChunks"])
-
+        C5(["NÃO<br/>409 Conflict<br/>MISSING_BLOBS"])
+ 
         C1 --> C2 --> C3
         C3 --> C6(["SIM"])
         C3 --> C7(["NÃO"])
         C6 --> C4
         C7 --> C5
     end
-
+ 
     START --> A1
     A4 --> B11{"Há blobs ausentes?"}
     B11 --> B12(["SIM"])
@@ -150,7 +150,7 @@ flowchart TD
     B12 --> B1
     B8 --> C1
     B13 --> C1
-
+ 
     classDef client fill:#DBEAFE,stroke:#2563EB,color:#172554,stroke-width:2px
     classDef server fill:#EDE9FE,stroke:#7C3AED,color:#2E1065,stroke-width:2px
     classDef storage fill:#CCFBF1,stroke:#0F766E,color:#134E4A,stroke-width:2px
@@ -160,7 +160,7 @@ flowchart TD
     classDef yes fill:#BBF7D0,stroke:#16A34A,color:#14532D,stroke-width:2px
     classDef no fill:#FECACA,stroke:#DC2626,color:#7F1D1D,stroke-width:2px
     classDef info fill:#E0F2FE,stroke:#0284C7,color:#0C4A6E,stroke-width:2px
-
+ 
     class START,A1,A2,B1,C1 client
     class A3,B2,C2 server
     class B3,B6,C3,B11 decision
@@ -169,11 +169,11 @@ flowchart TD
     class B5,C5 error
     class B7,B9,C6,B12 yes
     class B8,B10,C7,B13 no
-
+ 
     style P1 fill:#EFF6FF,stroke:#60A5FA,stroke-width:2px,color:#1E3A8A
     style P2 fill:#F5F3FF,stroke:#A78BFA,stroke-width:2px,color:#4C1D95
     style P3 fill:#F0FDF4,stroke:#4ADE80,stroke-width:2px,color:#14532D
-
+ 
     linkStyle default stroke:#64748B,stroke-width:2px
 ```
  
@@ -230,12 +230,13 @@ O `backup-client` é um programa de linha de comando. Ele guarda a configuraçã
 | Comando | O que faz |
 |---|---|
 | `backup-client login --server http://host:8080 --credential <ID:chave>` | Guarda o endereço do servidor e a credencial. É feito uma vez |
-| `backup-client backup <pasta> [--name <nome>] [--label <texto>]` | Faz o backup da pasta e imprime o ID do retrato criado |
-| `backup-client list [--folder <nome>]` | Lista os retratos (mais recentes primeiro), com filtro opcional por pasta |
-| `backup-client restore <snapshot_id> --to <pasta>` | Restaura o retrato dentro da pasta de destino |
-| `backup-client delete <snapshot_id>` | Apaga o retrato |
+| `backup-client backup --path <pasta> [--name <nome>] [--label <texto>]` | Faz o backup da pasta e imprime o ID do retrato criado |
+| `backup-client list [--name <nome>]` | Lista os retratos (mais recentes primeiro), com filtro opcional pelo nome da pasta do retrato |
+| `backup-client restore --snapshot <snapshot_id> --to <pasta>` | Restaura o retrato dentro da pasta de destino |
+| `backup-client delete --snapshot <snapshot_id>` | Apaga o retrato |
  
-* Sem `--name`, o nome da pasta do retrato é o nome da própria pasta (`~/Projetos_Faculdade` vira `Projetos_Faculdade`). Use `--name` quando esse nome não for válido ou quando duas pastas tiverem o mesmo nome.
+* Todos os parâmetros têm nome (`--opção valor`), podem vir em qualquer ordem, e nenhum comando aceita argumentos soltos. `backup-client <comando> --help` mostra os parâmetros do comando.
+* Sem `--name`, o nome da pasta do retrato é o nome da pasta indicada em `--path` (`~/Projetos_Faculdade` vira `Projetos_Faculdade`). Use `--name` quando esse nome não for válido ou quando duas pastas tiverem o mesmo nome. No `list`, `--name` filtra pelo nome da pasta do retrato.
 * Para proteger várias pastas, basta rodar `backup` uma vez para cada uma.
 * Em caso de erro, o cliente imprime uma mensagem clara e termina com status diferente de zero.
 * O cliente avisa quando pula algo que não faz parte do retrato (links simbólicos e outros arquivos que não são comuns).
@@ -252,14 +253,14 @@ Send it to the member.
  
 # Computador da Ana
 $ backup-client login --server http://192.168.0.10:8080 --credential m_3f9a1c7e5b2d4a60:b3f1c2d4e5f60718293a4b5c6d7e8f90
-$ backup-client backup ~/Projetos_Faculdade --label "Entrega parcial"
+$ backup-client backup --path ~/Projetos_Faculdade --label "Entrega parcial"
 snapshot snap_1 created
-$ backup-client backup ~/Fotos
+$ backup-client backup --path ~/Fotos
 snapshot snap_2 created
 $ backup-client list
 snap_2  Fotos               2026-10-15 11:40  120 files
 snap_1  Projetos_Faculdade  2026-10-15 11:35  3 files   Entrega parcial
-$ backup-client restore snap_1 --to ~/restaurado
+$ backup-client restore --snapshot snap_1 --to ~/restaurado
 ```
  
 ---
