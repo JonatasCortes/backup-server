@@ -203,23 +203,3 @@ O servidor atende cada requisição em uma tarefa própria (*goroutine*), então
 | Criação de retrato (escolher o próximo `snap_N` e gravar) | um `sync.Mutex` no armazenamento de retratos, só durante a criação |
 | Gravação de blob | **sem trava**: cada envio usa um arquivo temporário próprio, e a renomeação final é atômica. Dois envios do mesmo blob ao mesmo tempo dão o mesmo resultado |
 | Leituras de retratos e blobs | sem trava |
- 
----
- 
-## O cliente
- 
-O `backup-client` fica em **outro repositório**, por organização, mas faz parte do mesmo projeto: também é Go, sem CGO e só com a biblioteca padrão, e roda nos mesmos três sistemas.
- 
-* O cliente **não importa código do servidor**. A única ligação entre os dois é o [protocol.md](protocol.md), que é o contrato. Os exemplos de JSON dele são válidos de verdade e podem ser copiados para os testes do cliente.
-* Estrutura sugerida (a definição final fica nas issues do cliente):
-```
-backup-client/
-├── main.go           ← escolhe o subcomando (login, backup, list, restore, delete)
-├── config/           ← lê e grava o arquivo de configuração
-├── scan/             ← percorre a pasta e calcula os hashes
-├── httpclient/       ← fala com as rotas do protocolo
-└── commands/         ← a lógica de cada subcomando
-```
- 
-* A configuração (endereço do servidor e credencial) fica no diretório de configuração do usuário (`os.UserConfigDir()`), em um arquivo com permissão `0600`.
-* As regras de [CONTRIBUTING.md](../CONTRIBUTING.md) valem também para o cliente.
