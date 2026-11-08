@@ -138,3 +138,76 @@ func TestWriteFileAtomicPermission(t *testing.T) {
 		t.Errorf("mode = %o, want 600", got)
 	}
 }
+
+func TestEnsureDirNew(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "new")
+
+	if err := ensureDir(path); err != nil {
+		t.Fatalf("ensureDir failed: %v", err)
+	}
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("folder not created: %v", err)
+	}
+	if !info.IsDir() {
+		t.Fatalf("%q is not a folder", path)
+	}
+	if runtime.GOOS != "windows" {
+		if got := info.Mode().Perm(); got != 0o700 {
+			t.Errorf("mode = %o, want 700", got)
+		}
+	}
+}
+
+func TestEnsureDirExisting(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "existing")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatalf("creating folder: %v", err)
+	}
+	file := filepath.Join(dir, "keep.txt")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatalf("writing file: %v", err)
+	}
+
+	if err := ensureDir(dir); err != nil {
+		t.Fatalf("ensureDir failed: %v", err)
+	}
+
+	if _, err := os.Stat(file); err != nil {
+		t.Errorf("file inside the folder is gone: %v", err)
+	}
+}
+
+func TestEnsureDirTwice(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "twice")
+
+	for i := 1; i <= 2; i++ {
+		if err := ensureDir(path); err != nil {
+			t.Fatalf("call %d: ensureDir failed: %v", i, err)
+		}
+	}
+}
+
+func TestEnsureDirMissingParent(t *testing.T) {
+	root := t.TempDir()
+
+	if err := ensureDir(filepath.Join(root, "a", "b")); err == nil {
+		t.Fatal("expected error, got nil")
+	}
+
+	if _, err := os.Stat(filepath.Join(root, "a")); !os.IsNotExist(err) {
+		t.Errorf("parent folder should not have been created, err = %v", err)
+	}
+}
+
+func TestEnsureDirPathIsFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+		t.Fatalf("writing file: %v", err)
+	}
+
+	if err := ensureDir(path); err == nil {
+		t.Fatal("expected error, got nil")
+	}
+}

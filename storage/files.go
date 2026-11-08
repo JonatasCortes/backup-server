@@ -1,7 +1,9 @@
 package storage
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 )
@@ -51,5 +53,22 @@ func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 // when it already exists. It never creates parent folders, so a folder whose
 // parent was removed is never brought back.
 func ensureDir(path string) error {
+	err := os.Mkdir(path, 0o700)
+
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, fs.ErrExist) {
+		return fmt.Errorf("creating folder: %w", err)
+	}
+
+	info, statErr := os.Stat(path)
+
+	if statErr != nil {
+		return fmt.Errorf("checking existing folder: %w", statErr)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("checking existing folder: %w", err)
+	}
 	return nil
 }
