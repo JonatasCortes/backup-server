@@ -1,6 +1,9 @@
 package storage
 
-import "testing"
+import (
+	"os"
+	"testing"
+)
 
 // IDs of two members, for tests of every file of this package.
 const (
@@ -11,4 +14,11 @@ const (
 // newTestMember creates the folder of a member inside dataDir.
 func newTestMember(t *testing.T, dataDir, memberID string) {
 	t.Helper()
+	dir, err := MemberDir(dataDir, memberID)
+	if err != nil {
+		t.Fatalf("MemberDir(%q) failed: %v", memberID, err)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatalf("creating member folder: %v", err)
+	}
 }
