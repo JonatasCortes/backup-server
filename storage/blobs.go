@@ -157,4 +157,63 @@ func (b *Blobs) Put(ctx context.Context, memberID, hash string, data io.Reader) 
 	return nil
 }
 
+// Missing returns the hashes the member does not have, in the order received and without repeating any. It never returns nil without an error.
+func (b *Blobs) Missing(ctx context.Context, memberID string, hashes []string) ([]string, error) {
+	missing := make([]string, 0, len(hashes))
+	seen := make(map[string]struct{}, len(hashes))
+
+	for _, hash := range hashes {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+
+		path, err := blobPath(b.dataDir, memberID, hash)
+		if err != nil {
+			return nil, err
+		}
+
+		if _, ok := seen[hash]; ok {
+			continue
+		}
+		seen[hash] = struct{}{}
+
+		if _, err := os.Stat(path); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				missing = append(missing, hash)
+				continue
+			}
+			return nil, fmt.Errorf("checking blob %s: %w", hash, err)
+		}
+	}
+
+	return missing, nil
+}
+
+// Open returns the blob and its size in bytes. The caller must close it. It returns model.ErrNotFound when the member does not have the blob.
+func (b *Blobs) Open(ctx context.Context, memberID, hash string) (io.ReadCloser, int64, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
+
+	path, err := blobPath(b.dataDir, memberID, hash)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	file, err := os.Open(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, 0, fmt.Errorf("blob %s: %w", hash, model.ErrNotFound)
+		}
+		return nil, 0, fmt.Errorf("opening blob %s: %w", hash, err)
+	}
+
+	info, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return nil, 0, fmt.Errorf("reading size of blob %s: %w", hash, err)
+	}
+
+	return file, info.Size(), nil
+}
 
