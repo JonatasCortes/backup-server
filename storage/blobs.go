@@ -5,9 +5,15 @@ import (
     "fmt"
     "os"
     "path/filepath"
+	"context"
+	"crypto/sha256"
+	"io"
+	"encoding/hex"
+	"log/slog"
 	"backup-server/model"
 )
 
+// Blobs stores the content of files, one folder per member. It is safe for concurrent use.
 type Blobs struct {
 	dataDir string
 }
@@ -25,6 +31,7 @@ func blobPath(dataDir, memberID, hash string) (string, error) {
 	return filepath.Join(memberDir, "blobs", hash[:2], hash), nil
 }
 
+// NewBlobs creates the blob storage and deletes the leftovers of interrupted uploads (the tmp folder of every member).
 func NewBlobs(dataDir string) (*Blobs, error) {
 	membersRoot := MembersRoot(dataDir)
 	entries, err := os.ReadDir(membersRoot)
@@ -58,6 +65,96 @@ func NewBlobs(dataDir string) (*Blobs, error) {
 	}
 
 	return &Blobs{dataDir: dataDir}, nil
+}
+
+type ctxReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c ctxReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
+}
+
+// Put stores the blob read from data under hash. It returns model.ErrInvalidHash when the SHA-256 of data is not hash. Sending a blob that already exists is not an error.
+func (b *Blobs) Put(ctx context.Context, memberID, hash string, data io.Reader) error {
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	finalPath, err := blobPath(b.dataDir, memberID, hash)
+	if err != nil {
+		return err
+	}
+
+	memberDir, err := MemberDir(b.dataDir, memberID)
+	if err != nil {
+		return fmt.Errorf("member id: %w", model.ErrInvalidInput)
+	}
+	tmpDir := filepath.Join(memberDir, "tmp")
+	if err := ensureDir(tmpDir); err != nil {
+		return fmt.Errorf("creating tmp directory: %w", err)
+	}
+	tmp, err := os.CreateTemp(tmpDir, "blob-*")
+	if err != nil {
+		return fmt.Errorf("creating temporary blob file: %w", err)
+	}
+
+	// Limpeza: fecha e apaga o temporário em qualquer saída que não
+	// tenha terminado com o Rename bem-sucedido. Fechar antes de apagar
+	// é necessário no Windows; um segundo Close apenas devolve erro,
+	// que ignoramos.
+	done := false
+	defer func() {
+		if !done {
+			_ = tmp.Close()
+			_ = os.Remove(tmp.Name())
+		}
+	}()
+
+	h := sha256.New()
+	if _, err := io.Copy(io.MultiWriter(tmp, h), ctxReader{ctx: ctx, r: data}); err != nil {
+		return fmt.Errorf("copying blob content: %w", err)
+	}
+
+	if got := hex.EncodeToString(h.Sum(nil)); got != hash {
+		return fmt.Errorf("content does not match the informed hash: %w", model.ErrInvalidHash)
+	}
+
+	if _, err := os.Stat(finalPath); err == nil {
+		slog.Debug("blob already stored", "member_id", memberID, "hash", hash)
+		return nil
+	}
+
+	if err := tmp.Sync(); err != nil {
+		return fmt.Errorf("syncing temporary blob file: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("closing temporary blob file: %w", err)
+	}
+	blobsDir := filepath.Join(memberDir, "blobs")
+	if err := ensureDir(blobsDir); err != nil {
+		return fmt.Errorf("creating blobs directory: %w", err)
+	}
+	if err := ensureDir(filepath.Dir(finalPath)); err != nil {
+		return fmt.Errorf("creating blob prefix directory: %w", err)
+	}
+
+	if err := os.Rename(tmp.Name(), finalPath); err != nil {
+		if _, statErr := os.Stat(finalPath); statErr == nil {
+			slog.Debug("blob already stored", "member_id", memberID, "hash", hash)
+			return nil
+		}
+		return fmt.Errorf("moving blob into place: %w", err)
+	}
+	done = true
+
+	slog.Debug("blob stored", "member_id", memberID, "hash", hash)
+	return nil
 }
 
 
