@@ -424,7 +424,7 @@ func TestBlobsMissing(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Missing: %v", err)
 			}
-			
+
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("Missing = %#v, want %#v", got, tt.want)
 			}
