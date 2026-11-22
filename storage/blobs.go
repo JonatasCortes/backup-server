@@ -1,16 +1,16 @@
 package storage
 
 import (
-    "errors"
-    "fmt"
-    "os"
-    "path/filepath"
+	"backup-server/model"
 	"context"
 	"crypto/sha256"
-	"io"
 	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
 	"log/slog"
-	"backup-server/model"
+	"os"
+	"path/filepath"
 )
 
 // Blobs stores the content of files, one folder per member. It is safe for concurrent use.
@@ -216,4 +216,3 @@ func (b *Blobs) Open(ctx context.Context, memberID, hash string) (io.ReadCloser,
 
 	return file, info.Size(), nil
 }
-
