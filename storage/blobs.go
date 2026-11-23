@@ -1,7 +1,6 @@
 package storage
 
 import (
-	"backup-server/model"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,6 +10,8 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+
+	"backup-server/model"
 )
 
 // Blobs stores the content of files, one folder per member. It is safe for concurrent use.
@@ -20,7 +21,7 @@ type Blobs struct {
 
 func blobPath(dataDir, memberID, hash string) (string, error) {
 	if !model.ValidHash(hash) {
-		return "", fmt.Errorf("invalid hash: %w", model.ErrInvalidInput)
+		return "", fmt.Errorf("validating blob hash: %w", model.ErrInvalidInput)
 	}
 
 	memberDir, err := MemberDir(dataDir, memberID)
@@ -35,8 +36,6 @@ func blobPath(dataDir, memberID, hash string) (string, error) {
 func NewBlobs(dataDir string) (*Blobs, error) {
 	membersRoot := MembersRoot(dataDir)
 	entries, err := os.ReadDir(membersRoot)
-
-	//se não achar pasta de membros não é um erro, apenas não tem membros ainda
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return &Blobs{dataDir: dataDir}, nil
@@ -55,12 +54,12 @@ func NewBlobs(dataDir string) (*Blobs, error) {
 			if errors.Is(err, model.ErrInvalidInput) {
 				continue
 			}
-			return nil, fmt.Errorf("getting directory: %w", err)
+			return nil, fmt.Errorf("getting directory of member %s: %w", memberID, err)
 		}
 
 		tmpDir := filepath.Join(memberDir, "tmp")
 		if err := os.RemoveAll(tmpDir); err != nil {
-			return nil, fmt.Errorf("removing temporary files: %w", err)
+			return nil, fmt.Errorf("removing temporary files of member %s: %w", memberID, err)
 		}
 	}
 
@@ -81,7 +80,6 @@ func (c ctxReader) Read(p []byte) (int, error) {
 
 // Put stores the blob read from data under hash. It returns model.ErrInvalidHash when the SHA-256 of data is not hash. Sending a blob that already exists is not an error.
 func (b *Blobs) Put(ctx context.Context, memberID, hash string, data io.Reader) error {
-
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -93,7 +91,7 @@ func (b *Blobs) Put(ctx context.Context, memberID, hash string, data io.Reader) 
 
 	memberDir, err := MemberDir(b.dataDir, memberID)
 	if err != nil {
-		return fmt.Errorf("member id: %w", model.ErrInvalidInput)
+		return fmt.Errorf("getting member directory: %w", err)
 	}
 	tmpDir := filepath.Join(memberDir, "tmp")
 	if err := ensureDir(tmpDir); err != nil {
@@ -104,10 +102,9 @@ func (b *Blobs) Put(ctx context.Context, memberID, hash string, data io.Reader) 
 		return fmt.Errorf("creating temporary blob file: %w", err)
 	}
 
-	// Limpeza: fecha e apaga o temporário em qualquer saída que não
-	// tenha terminado com o Rename bem-sucedido. Fechar antes de apagar
-	// é necessário no Windows; um segundo Close apenas devolve erro,
-	// que ignoramos.
+	// Cleanup: closes and removes the temporary file on every exit that did not
+	// end with a successful Rename. Closing before removing is required on
+	// Windows; a second Close only returns an error, which is ignored.
 	done := false
 	defer func() {
 		if !done {
@@ -178,11 +175,10 @@ func (b *Blobs) Missing(ctx context.Context, memberID string, hashes []string) (
 		seen[hash] = struct{}{}
 
 		if _, err := os.Stat(path); err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				missing = append(missing, hash)
-				continue
+			if !errors.Is(err, os.ErrNotExist) {
+				return nil, fmt.Errorf("checking blob %s: %w", hash, err)
 			}
-			return nil, fmt.Errorf("checking blob %s: %w", hash, err)
+			missing = append(missing, hash)
 		}
 	}
 
