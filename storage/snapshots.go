@@ -2,11 +2,20 @@ package storage
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io/fs"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
+	"time"
 
 	"backup-server/model"
 )
+
+const snapshotFileExt = ".json"
 
 // BlobChecker tells which blobs a member does not have yet.
 type BlobChecker interface {
@@ -27,11 +36,131 @@ func NewSnapshots(dataDir string, blobs BlobChecker) *Snapshots {
 	return &Snapshots{dataDir: dataDir, blobs: blobs}
 }
 
+// snapshotsDir returns the folder that holds the snapshots of one member. It
+// returns model.ErrInvalidInput when memberID is malformed.
+func snapshotsDir(dataDir, memberID string) (string, error) {
+	memberDir, err := MemberDir(dataDir, memberID)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(memberDir, "snapshots"), nil
+}
+
+// snapshotNumber returns the number of a snapshot file such as "snap_3.json".
+// The boolean is false for folders and for any other name.
+func snapshotNumber(entry fs.DirEntry) (int64, bool) {
+	name := entry.Name()
+	if entry.IsDir() || !strings.HasSuffix(name, snapshotFileExt) {
+		return 0, false
+	}
+	return model.ParseSnapshotID(strings.TrimSuffix(name, snapshotFileExt))
+}
+
+// nextSnapshotNumber returns the highest snapshot number in dir plus one, or 1
+// when dir has no snapshot.
+func nextSnapshotNumber(dir string) (int64, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0, fmt.Errorf("reading snapshots folder: %w", err)
+	}
+	var highest int64
+	for _, entry := range entries {
+		if n, ok := snapshotNumber(entry); ok && n > highest {
+			highest = n
+		}
+	}
+	return highest + 1, nil
+}
+
+// summarize builds the summary of a snapshot.
+func summarize(snap model.Snapshot) model.SnapshotSummary {
+	var total int64
+	for _, file := range snap.Files {
+		total += file.Size
+	}
+	return model.SnapshotSummary{
+		ID:         snap.ID,
+		FolderName: snap.FolderName,
+		Label:      snap.Label,
+		CreatedAt:  snap.CreatedAt,
+		FileCount:  len(snap.Files),
+		TotalSize:  total,
+	}
+}
+
 // Create validates and stores a new snapshot and returns its summary. It returns
 // model.ErrInvalidInput for invalid fields and model.ErrMissingBlobs when the
 // member does not have every blob the snapshot cites.
 func (s *Snapshots) Create(ctx context.Context, memberID, folderName, label string, files []model.FileEntry) (model.SnapshotSummary, error) {
-	return model.SnapshotSummary{}, fmt.Errorf("creating snapshot: not implemented")
+	if err := ctx.Err(); err != nil {
+		return model.SnapshotSummary{}, err
+	}
+
+	dir, err := snapshotsDir(s.dataDir, memberID)
+	if err != nil {
+		return model.SnapshotSummary{}, fmt.Errorf("getting snapshots folder: %w", err)
+	}
+
+	if !model.ValidFolderName(folderName) {
+		return model.SnapshotSummary{}, fmt.Errorf("validating folder name: %w", model.ErrInvalidInput)
+	}
+	if !model.ValidLabel(label) {
+		return model.SnapshotSummary{}, fmt.Errorf("validating label: %w", model.ErrInvalidInput)
+	}
+	if err := model.ValidateFiles(files); err != nil {
+		return model.SnapshotSummary{}, fmt.Errorf("validating files: %w", err)
+	}
+
+	hashes := make([]string, len(files))
+	for i, file := range files {
+		hashes[i] = file.Hash
+	}
+	// Checked before taking the lock, so the lock is held for a short time.
+	missing, err := s.blobs.Missing(ctx, memberID, hashes)
+	if err != nil {
+		return model.SnapshotSummary{}, fmt.Errorf("checking blobs: %w", err)
+	}
+	if len(missing) > 0 {
+		return model.SnapshotSummary{}, fmt.Errorf("%d blobs are missing: %w", len(missing), model.ErrMissingBlobs)
+	}
+
+	// Copy the list, so the caller cannot change the snapshot later and a nil
+	// list is saved as [] instead of null. Times are always saved in UTC.
+	stored := append([]model.FileEntry{}, files...)
+	for i := range stored {
+		stored[i].ModTime = stored[i].ModTime.UTC()
+	}
+
+	// Picking the number and writing the file must happen together, so two
+	// snapshots never get the same number.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := ensureDir(dir); err != nil {
+		return model.SnapshotSummary{}, fmt.Errorf("creating snapshots folder: %w", err)
+	}
+	number, err := nextSnapshotNumber(dir)
+	if err != nil {
+		return model.SnapshotSummary{}, err
+	}
+
+	snap := model.Snapshot{
+		ID:         model.FormatSnapshotID(number),
+		FolderName: folderName,
+		Label:      label,
+		CreatedAt:  time.Now().UTC().Truncate(time.Second),
+		Files:      stored,
+	}
+	data, err := json.Marshal(snap)
+	if err != nil {
+		return model.SnapshotSummary{}, fmt.Errorf("encoding snapshot: %w", err)
+	}
+	if err := WriteFileAtomic(filepath.Join(dir, snap.ID+snapshotFileExt), data, 0o600); err != nil {
+		return model.SnapshotSummary{}, fmt.Errorf("writing snapshot: %w", err)
+	}
+
+	slog.Info("snapshot created", "member_id", memberID, "snapshot_id", snap.ID)
+	return summarize(snap), nil
 }
 
 // Get returns one snapshot with its file list. It returns model.ErrInvalidInput
