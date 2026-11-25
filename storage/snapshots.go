@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -218,7 +219,50 @@ func (s *Snapshots) Get(ctx context.Context, memberID, snapshotID string) (model
 // List returns the member's snapshots, newest first. A non-empty folder keeps
 // only the snapshots of that exact folder name. It never returns nil without an error.
 func (s *Snapshots) List(ctx context.Context, memberID, folder string) ([]model.SnapshotSummary, error) {
-	return nil, fmt.Errorf("listing snapshots: not implemented")
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	dir, err := snapshotsDir(s.dataDir, memberID)
+	if err != nil {
+		return nil, fmt.Errorf("getting snapshots folder: %w", err)
+	}
+
+	summaries := []model.SnapshotSummary{}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return summaries, nil
+		}
+		return nil, fmt.Errorf("reading snapshots folder: %w", err)
+	}
+
+	// Sort by number, not by name: snap_10 must come before snap_9.
+	var numbers []int64
+	for _, entry := range entries {
+		if n, ok := snapshotNumber(entry); ok {
+			numbers = append(numbers, n)
+		}
+	}
+	sort.Slice(numbers, func(i, j int) bool { return numbers[i] > numbers[j] })
+
+	for _, n := range numbers {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		name := model.FormatSnapshotID(n) + snapshotFileExt
+		snap, err := readSnapshot(filepath.Join(dir, name))
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue // deleted after the folder was read
+			}
+			return nil, fmt.Errorf("reading %s: %w", name, err)
+		}
+		if folder != "" && snap.FolderName != folder {
+			continue
+		}
+		summaries = append(summaries, summarize(snap))
+	}
+	return summaries, nil
 }
 
 // Delete removes the record of a snapshot. The blobs stay on disk. It returns
