@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
@@ -88,6 +89,37 @@ func summarize(snap model.Snapshot) model.SnapshotSummary {
 	}
 }
 
+// readSnapshot reads and decodes the snapshot file at path. A missing file
+// returns an error that satisfies errors.Is(err, os.ErrNotExist). A nil file
+// list becomes an empty one.
+func readSnapshot(path string) (model.Snapshot, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return model.Snapshot{}, err
+	}
+	var snap model.Snapshot
+	if err := json.Unmarshal(data, &snap); err != nil {
+		return model.Snapshot{}, fmt.Errorf("decoding snapshot: %w", err)
+	}
+	if snap.Files == nil {
+		snap.Files = []model.FileEntry{}
+	}
+	return snap, nil
+}
+
+// snapshotFilePath returns the path of one snapshot file. It returns
+// model.ErrInvalidInput when memberID or snapshotID is malformed.
+func snapshotFilePath(dataDir, memberID, snapshotID string) (string, error) {
+	dir, err := snapshotsDir(dataDir, memberID)
+	if err != nil {
+		return "", err
+	}
+	if !model.ValidSnapshotID(snapshotID) {
+		return "", fmt.Errorf("snapshot ID: %w", model.ErrInvalidInput)
+	}
+	return filepath.Join(dir, snapshotID+snapshotFileExt), nil
+}
+
 // Create validates and stores a new snapshot and returns its summary. It returns
 // model.ErrInvalidInput for invalid fields and model.ErrMissingBlobs when the
 // member does not have every blob the snapshot cites.
@@ -166,7 +198,21 @@ func (s *Snapshots) Create(ctx context.Context, memberID, folderName, label stri
 // Get returns one snapshot with its file list. It returns model.ErrInvalidInput
 // for a malformed ID and model.ErrNotFound when the member has no such snapshot.
 func (s *Snapshots) Get(ctx context.Context, memberID, snapshotID string) (model.Snapshot, error) {
-	return model.Snapshot{}, fmt.Errorf("reading snapshot: not implemented")
+	if err := ctx.Err(); err != nil {
+		return model.Snapshot{}, err
+	}
+	path, err := snapshotFilePath(s.dataDir, memberID, snapshotID)
+	if err != nil {
+		return model.Snapshot{}, fmt.Errorf("getting snapshot path: %w", err)
+	}
+	snap, err := readSnapshot(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return model.Snapshot{}, fmt.Errorf("snapshot %s: %w", snapshotID, model.ErrNotFound)
+		}
+		return model.Snapshot{}, fmt.Errorf("reading snapshot %s: %w", snapshotID, err)
+	}
+	return snap, nil
 }
 
 // List returns the member's snapshots, newest first. A non-empty folder keeps
