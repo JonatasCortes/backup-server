@@ -224,5 +224,20 @@ func (s *Snapshots) List(ctx context.Context, memberID, folder string) ([]model.
 // Delete removes the record of a snapshot. The blobs stay on disk. It returns
 // model.ErrNotFound when the member has no such snapshot.
 func (s *Snapshots) Delete(ctx context.Context, memberID, snapshotID string) error {
-	return fmt.Errorf("deleting snapshot: not implemented")
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	path, err := snapshotFilePath(s.dataDir, memberID, snapshotID)
+	if err != nil {
+		return fmt.Errorf("getting snapshot path: %w", err)
+	}
+	// Deleting one file is a single operation, so it does not need the lock.
+	if err := os.Remove(path); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("snapshot %s: %w", snapshotID, model.ErrNotFound)
+		}
+		return fmt.Errorf("removing snapshot %s: %w", snapshotID, err)
+	}
+	slog.Info("snapshot deleted", "member_id", memberID, "snapshot_id", snapshotID)
+	return nil
 }
