@@ -530,14 +530,19 @@ func TestRun_ShutdownWaitsForRequestsInProgress(t *testing.T) {
 		resCh <- result{status: resp.StatusCode}
 	}()
 
-	// The pipe write only returns once the client has read the bytes, so the
-	// request is on its way to the server.
+	// The pipe write only returns once the client has read the bytes, which does
+	// not mean the server has already started handling the request.
 	if _, err := pw.Write([]byte("te")); err != nil {
 		t.Fatal(err)
 	}
+	// Give the server time to accept the connection, read the headers and enter
+	// the handler. Without this, Shutdown could find the connection still "new"
+	// (not active) and close it right away instead of waiting for it.
+	time.Sleep(100 * time.Millisecond)
 
 	cancel()
 
+	// Shutdown has started and must be waiting for the request in progress.
 	select {
 	case err := <-done:
 		t.Fatalf("run returned (%v) while a request was still in progress", err)
