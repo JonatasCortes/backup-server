@@ -273,3 +273,44 @@ func TestNoRouteReturns501(t *testing.T) {
 		})
 	}
 }
+
+func TestRun_HelpPrintsUsageAndReturnsNil(t *testing.T) {
+	for _, flagName := range []string{"-h", "--help"} {
+		t.Run(flagName, func(t *testing.T) {
+			var out bytes.Buffer
+			err := run(context.Background(), []string{flagName}, strings.NewReader(""), &out)
+			if err != nil {
+				t.Fatalf("run(%s) returned %v, want nil", flagName, err)
+			}
+			if !strings.Contains(out.String(), "Usage: backup-server") {
+				t.Errorf("stdout = %q, want the usage text", out.String())
+			}
+			if strings.Contains(out.String(), "Listening on") {
+				t.Errorf("stdout = %q, the server must not start with --help", out.String())
+			}
+		})
+	}
+}
+
+func TestRun_InvalidArguments(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"unknown flag", []string{"--foo"}, "foo"},
+		{"stray argument", []string{"abc"}, `unexpected argument "abc"`},
+		{"stray argument after flags", []string{"--addr", "127.0.0.1:0", "abc"}, `unexpected argument "abc"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := run(context.Background(), tt.args, strings.NewReader(""), &bytes.Buffer{})
+			if err == nil {
+				t.Fatalf("run(%v) returned nil, want an error", tt.args)
+			}
+			if !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("error = %q, want it to contain %q", err, tt.want)
+			}
+		})
+	}
+}

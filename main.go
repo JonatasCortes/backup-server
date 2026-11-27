@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -48,7 +50,41 @@ type app struct {
 
 // run is the single entry point of the program. main and the tests both call it.
 func run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) error {
+	cfg, err := parseArgs(args, stdout)
+	if errors.Is(err, flag.ErrHelp) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+
+	_ = cfg
 	return nil
+}
+
+// parseArgs reads the command-line parameters (args does not include the program
+// name). It returns flag.ErrHelp when -h or --help was given, after printing the
+// usage text to stdout. The flag package never prints errors or exits by itself:
+// the caller shows the returned error.
+func parseArgs(args []string, stdout io.Writer) (config, error) {
+	cfg := config{}
+
+	fs := flag.NewFlagSet("backup-server", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.Usage = func() { _, _ = io.WriteString(stdout, usageText) }
+	fs.StringVar(&cfg.dataDir, "data-dir", defaultDataDir, "folder where the server stores its data")
+	fs.StringVar(&cfg.addr, "addr", defaultAddr, "address and port to listen on")
+
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return config{}, err
+		}
+		return config{}, fmt.Errorf("parsing arguments: %w", err)
+	}
+	if fs.NArg() > 0 {
+		return config{}, fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
+	return cfg, nil
 }
 
 func main() {
