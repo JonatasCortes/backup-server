@@ -5,11 +5,38 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"time"
 
 	"backup-server/api"
 	"backup-server/console"
 	"backup-server/storage"
 )
+
+// Default values of the command-line parameters, and the timeouts of the server.
+const (
+	defaultDataDir = "./data"
+	defaultAddr    = ":8080"
+
+	// readHeaderTimeout only protects against connections that open and say
+	// nothing. There is no ReadTimeout or WriteTimeout on purpose: they cover the
+	// whole request, and a big blob over a slow connection would be cut in half.
+	readHeaderTimeout = 10 * time.Second
+
+	// shutdownTimeout is how long Ctrl+C waits for requests in progress.
+	shutdownTimeout = 10 * time.Second
+)
+
+// usageText is printed to stdout by --help.
+const usageText = `Usage: backup-server [--data-dir <dir>] [--addr <host:port>]
+  --data-dir  folder where the server stores its data (default ./data)
+  --addr      address and port to listen on (default :8080)
+`
+
+// config holds the values read from the command line.
+type config struct {
+	dataDir string
+	addr    string
+}
 
 // app holds the real objects of the server. Everything that needs the same
 // storage object (for example, the console and the API) receives the same one.
