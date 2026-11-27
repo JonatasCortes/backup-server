@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
@@ -363,5 +364,229 @@ func TestRun_CorruptedDataDir(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "Listening on") {
 		t.Errorf("stdout = %q, the server must not start with corrupted data", out.String())
+	}
+}
+
+// startRunInDir runs the server over dataDir on a free port of 127.0.0.1, waits
+// for the "Listening on" line and returns the address, the stdout buffer, a
+// function that cancels the context and the channel that receives the result of
+// run.
+func startRunInDir(t *testing.T, dataDir string, stdin io.Reader) (string, *syncBuffer, context.CancelFunc, <-chan error) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	out := &syncBuffer{}
+	done := make(chan error, 1)
+	go func() {
+		done <- run(ctx, []string{"--data-dir", dataDir, "--addr", "127.0.0.1:0"}, stdin, out)
+	}()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		select {
+		case err := <-done:
+			cancel()
+			t.Fatalf("run returned before listening: %v (stdout: %q)", err, out.String())
+		default:
+		}
+		if line, _, _ := strings.Cut(out.String(), "\n"); strings.HasPrefix(line, "Listening on ") {
+			// "Listening on <address> (data dir: ...)": the address is the third word.
+			return strings.Fields(line)[2], out, cancel, done
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	t.Fatalf("no %q line within 5 seconds (stdout: %q)", "Listening on", out.String())
+	return "", nil, nil, nil
+}
+
+// startRun is startRunInDir over a new temporary data folder. stop cancels the
+// context and waits (up to 5 seconds) for run to return nil.
+func startRun(t *testing.T, stdin io.Reader) (string, *syncBuffer, func(), <-chan error) {
+	t.Helper()
+	addr, out, cancel, done := startRunInDir(t, t.TempDir(), stdin)
+	return addr, out, newRunStopper(t, cancel, done), done
+}
+
+// newRunStopper builds the stop function of startRun. It is safe to call twice,
+// and it also runs at the end of the test, so a failing test does not leak the
+// server.
+func newRunStopper(t *testing.T, cancel context.CancelFunc, done <-chan error) func() {
+	t.Helper()
+	var once sync.Once
+	stop := func() {
+		once.Do(func() {
+			cancel()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Errorf("run returned %v after cancel, want nil", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Error("run did not return within 5 seconds after cancel")
+			}
+		})
+	}
+	t.Cleanup(stop)
+	return stop
+}
+
+// runServerGetJSON runs a GET against the real server and returns the status and
+// the decoded JSON object.
+func runServerGetJSON(t *testing.T, addr, path, credential string) (int, map[string]any) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, "http://"+addr+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if credential != "" {
+		req.Header.Set("Authorization", "Member "+credential)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET %s failed: %v", path, err)
+	}
+	defer resp.Body.Close()
+	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		t.Errorf("GET %s: Content-Type = %q, want JSON", path, ct)
+	}
+	var body map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("GET %s: body is not JSON: %v", path, err)
+	}
+	return resp.StatusCode, body
+}
+
+func TestRun_ServesTheAPI(t *testing.T) {
+	addr, out, _, _ := startRun(t, strings.NewReader(""))
+
+	re := regexp.MustCompile(`^Listening on 127\.0\.0\.1:\d+ \(data dir: .+\)\nType help for the list of commands\.\n`)
+	if !re.MatchString(out.String()) {
+		t.Errorf("stdout = %q, want the two startup lines first", out.String())
+	}
+
+	tests := []struct {
+		path       string
+		wantStatus int
+		wantCode   string
+	}{
+		{"/v1/snapshots", http.StatusUnauthorized, "UNAUTHORIZED"},
+		{"/v1/nada", http.StatusNotFound, "NOT_FOUND"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.path, func(t *testing.T) {
+			status, body := runServerGetJSON(t, addr, tt.path, "")
+			if status != tt.wantStatus || body["error"] != tt.wantCode {
+				t.Errorf("GET %s = %d %v, want %d with error %q", tt.path, status, body, tt.wantStatus, tt.wantCode)
+			}
+		})
+	}
+}
+
+func TestRun_CancelStopsTheServer(t *testing.T) {
+	addr, _, stop, _ := startRun(t, strings.NewReader(""))
+
+	stop() // fails the test when run does not return nil within 5 seconds
+
+	if conn, err := net.DialTimeout("tcp", addr, time.Second); err == nil {
+		conn.Close()
+		t.Fatalf("connecting to %s still works after shutdown", addr)
+	}
+}
+
+func TestRun_ShutdownWaitsForRequestsInProgress(t *testing.T) {
+	dir := t.TempDir()
+	a, err := newApp(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	member, key, err := a.members.Add(context.Background(), "Ana")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	addr, _, cancel, done := startRunInDir(t, dir, strings.NewReader(""))
+	defer cancel()
+
+	// The body of the upload is a pipe that is still open.
+	pr, pw := io.Pipe()
+	req, err := http.NewRequest(http.MethodPut, "http://"+addr+"/v1/blobs/"+hashTest, pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Member "+member.ID+":"+key)
+
+	type result struct {
+		status int
+		err    error
+	}
+	resCh := make(chan result, 1)
+	go func() {
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			resCh <- result{err: err}
+			return
+		}
+		resp.Body.Close()
+		resCh <- result{status: resp.StatusCode}
+	}()
+
+	// The pipe write only returns once the client has read the bytes, so the
+	// request is on its way to the server.
+	if _, err := pw.Write([]byte("te")); err != nil {
+		t.Fatal(err)
+	}
+
+	cancel()
+
+	select {
+	case err := <-done:
+		t.Fatalf("run returned (%v) while a request was still in progress", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	if _, err := pw.Write([]byte("st")); err != nil {
+		t.Fatal(err)
+	}
+	pw.Close()
+
+	select {
+	case res := <-resCh:
+		if res.err != nil || res.status != http.StatusCreated {
+			t.Fatalf("upload = %d, %v, want 201", res.status, res.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no response for the upload")
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("run returned %v, want nil", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("run did not return after the request finished")
+	}
+}
+
+func TestRun_RestartKeepsMembers(t *testing.T) {
+	dir := t.TempDir()
+	a, err := newApp(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	member, key, err := a.members.Add(context.Background(), "Ana")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cred := member.ID + ":" + key
+
+	for i := 1; i <= 2; i++ {
+		addr, _, cancel, done := startRunInDir(t, dir, strings.NewReader(""))
+		stop := newRunStopper(t, cancel, done)
+
+		status, body := runServerGetJSON(t, addr, "/v1/snapshots", cred)
+		if status != http.StatusOK {
+			t.Fatalf("run %d: GET /v1/snapshots = %d %v, want 200", i, status, body)
+		}
+		stop()
 	}
 }

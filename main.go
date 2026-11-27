@@ -6,7 +6,9 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"time"
 
@@ -59,8 +61,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) 
 		return err
 	}
 
-	// The app is used by the server in the next commit.
-	if _, err := newApp(cfg.dataDir); err != nil {
+	a, err := newApp(cfg.dataDir)
+	if err != nil {
 		return err
 	}
 
@@ -76,7 +78,38 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) 
 	_, _ = fmt.Fprintf(stdout, "Listening on %s (data dir: %s)\n", ln.Addr(), cfg.dataDir)
 	_, _ = fmt.Fprintln(stdout, "Type help for the list of commands.")
 
-	return nil
+	// No ReadTimeout or WriteTimeout (see readHeaderTimeout).
+	srv := &http.Server{
+		Handler:           api.NewHandler(a.apiDeps()),
+		ReadHeaderTimeout: readHeaderTimeout,
+	}
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- srv.Serve(ln) }()
+
+	select {
+	case err := <-serveErr:
+		// Serve only returns on its own when something failed.
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			return fmt.Errorf("serving: %w", err)
+		}
+		return nil
+	case <-ctx.Done():
+		shutdown(srv)
+		return nil
+	}
+}
+
+// shutdown stops srv gracefully: it stops accepting connections and waits up to
+// shutdownTimeout for the requests in progress. Whatever is left is cut off.
+func shutdown(srv *http.Server) {
+	// A new context: the one of run is already canceled.
+	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancel()
+
+	if err := srv.Shutdown(ctx); err != nil {
+		slog.Warn("shutdown timed out, closing connections", "error", err)
+		_ = srv.Close()
+	}
 }
 
 // parseArgs reads the command-line parameters (args does not include the program
