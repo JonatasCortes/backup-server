@@ -590,3 +590,55 @@ func TestRun_RestartKeepsMembers(t *testing.T) {
 		stop()
 	}
 }
+
+// waitForRunOutput waits (up to 5 seconds) until out contains want.
+func waitForRunOutput(t *testing.T, out *syncBuffer, want string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if strings.Contains(out.String(), want) {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("stdout never contained %q: %q", want, out.String())
+}
+
+func TestRun_ConsoleAndAPIWorkTogether(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	addr, out, _, _ := startRun(t, pr)
+
+	if _, err := io.WriteString(pw, "add-member Ana\n"); err != nil {
+		t.Fatal(err)
+	}
+	waitForRunOutput(t, out, "Credential")
+
+	m := regexp.MustCompile(`Credential \(shown only once\): (\S+)`).FindStringSubmatch(out.String())
+	if m == nil {
+		t.Fatalf("no credential in stdout: %q", out.String())
+	}
+
+	status, body := runServerGetJSON(t, addr, "/v1/snapshots", m[1])
+	snapshots, ok := body["snapshots"].([]any)
+	if status != http.StatusOK || !ok || len(snapshots) != 0 {
+		t.Errorf("GET /v1/snapshots = %d %v, want 200 with {\"snapshots\":[]}", status, body)
+	}
+}
+
+func TestRun_ServerKeepsRunningAfterTerminalCloses(t *testing.T) {
+	// An empty reader ends at once, like a closed terminal: the console stops.
+	addr, _, _, done := startRun(t, strings.NewReader(""))
+
+	time.Sleep(100 * time.Millisecond) // time for the console to see the end of input
+	select {
+	case err := <-done:
+		t.Fatalf("run returned (%v) after the terminal closed", err)
+	default:
+	}
+
+	status, body := runServerGetJSON(t, addr, "/v1/snapshots", "")
+	if status != http.StatusUnauthorized || body["error"] != "UNAUTHORIZED" {
+		t.Errorf("GET /v1/snapshots = %d %v, want 401 UNAUTHORIZED", status, body)
+	}
+}

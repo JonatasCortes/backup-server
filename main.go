@@ -75,8 +75,19 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) 
 	}
 	defer ln.Close()
 
+	// After these lines only the console writes to stdout; run logs with slog.
 	_, _ = fmt.Fprintf(stdout, "Listening on %s (data dir: %s)\n", ln.Addr(), cfg.dataDir)
 	_, _ = fmt.Fprintln(stdout, "Type help for the list of commands.")
+
+	// The server does not depend on the console: if it fails, or if the terminal
+	// closes (stdin ends), the API keeps answering. run does not wait for this
+	// goroutine either: it may be stuck reading the keyboard, which is fine
+	// because the program is ending.
+	go func() {
+		if err := console.New(a.consoleDeps(), stdin, stdout).Run(ctx); err != nil {
+			slog.Error("console stopped", "error", err)
+		}
+	}()
 
 	// No ReadTimeout or WriteTimeout (see readHeaderTimeout).
 	srv := &http.Server{
