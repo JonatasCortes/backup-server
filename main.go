@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"time"
 
@@ -58,7 +59,23 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) 
 		return err
 	}
 
-	_ = cfg
+	// The app is used by the server in the next commit.
+	if _, err := newApp(cfg.dataDir); err != nil {
+		return err
+	}
+
+	// Listening here (and not inside ListenAndServe) makes a "port in use" error
+	// show up right away, and lets --addr 127.0.0.1:0 pick a free port, which the
+	// line below reports.
+	ln, err := net.Listen("tcp", cfg.addr)
+	if err != nil {
+		return fmt.Errorf("listening on %q: %w", cfg.addr, err)
+	}
+	defer ln.Close()
+
+	_, _ = fmt.Fprintf(stdout, "Listening on %s (data dir: %s)\n", ln.Addr(), cfg.dataDir)
+	_, _ = fmt.Fprintln(stdout, "Type help for the list of commands.")
+
 	return nil
 }
 

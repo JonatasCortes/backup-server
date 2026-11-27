@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"backup-server/api"
 	"backup-server/console"
@@ -312,5 +314,54 @@ func TestRun_InvalidArguments(t *testing.T) {
 				t.Errorf("error = %q, want it to contain %q", err, tt.want)
 			}
 		})
+	}
+}
+
+func TestRun_PortInUse(t *testing.T) {
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+
+	dir := t.TempDir()
+	done := make(chan error, 1)
+	go func() {
+		done <- run(context.Background(),
+			[]string{"--data-dir", dir, "--addr", busy.Addr().String()},
+			strings.NewReader(""), &syncBuffer{})
+	}()
+
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "listening on") {
+			t.Fatalf("error = %v, want one containing %q", err, "listening on")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("run did not return within 2 seconds for a port in use")
+	}
+}
+
+func TestRun_CorruptedDataDir(t *testing.T) {
+	dir := t.TempDir()
+	memberDir := filepath.Join(dir, "members", "m_0123456789abcdef")
+	if err := os.MkdirAll(memberDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(memberDir, "member.json"), []byte("{broken"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	err := run(context.Background(), []string{"--data-dir", dir, "--addr", "127.0.0.1:0"},
+		strings.NewReader(""), &out)
+	if err == nil {
+		t.Fatal("run returned nil, want an error for a corrupted member.json")
+	}
+	if !strings.Contains(err.Error(), "loading members") {
+		t.Errorf("error = %q, want it to contain %q", err, "loading members")
+	}
+	if strings.Contains(out.String(), "Listening on") {
+		t.Errorf("stdout = %q, the server must not start with corrupted data", out.String())
 	}
 }
