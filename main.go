@@ -54,8 +54,11 @@ func newApp(dataDir string) (*app, error) {
 
 // apiDeps returns what the HTTP layer needs.
 func (a *app) apiDeps() api.Deps {
-	return api.Deps{Auth: a.members}
+	return api.Deps{Auth: a.members, BlobWriter: a.blobs, BlobReader: a.blobs,
+		SnapshotCreator: a.snapshots, SnapshotStore: a.snapshots}
 }
 
 // consoleDeps returns what the host console needs.
-func (a *app) consoleDeps() console.Deps
+func (a *app) consoleDeps() console.Deps {
+	return console.Deps{Members: a.members}
+}
