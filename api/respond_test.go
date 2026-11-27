@@ -162,14 +162,6 @@ func TestWriteServiceErrorLogsInternalErrorWithoutCredentials(t *testing.T) {
 	}
 }
 
-func TestNotImplemented(t *testing.T) {
-	rec := httptest.NewRecorder()
-
-	notImplemented(rec)
-
-	assertRespondError(t, rec, http.StatusNotImplemented, "NOT_IMPLEMENTED", "not implemented")
-}
-
 func TestDecodeJSONSuccess(t *testing.T) {
 	tests := []struct {
 		name string

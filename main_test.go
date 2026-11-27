@@ -1,0 +1,253 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+
+	"backup-server/api"
+	"backup-server/console"
+)
+
+// SHA-256 of the contents "test", "hello" and the empty content.
+const (
+	hashTest  = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+	hashHello = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+	hashEmpty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+)
+
+// newTestApp creates an app over a temporary data folder and returns the folder too.
+func newTestApp(t *testing.T) (*app, string) {
+	t.Helper()
+	dir := t.TempDir()
+	a, err := newApp(dir)
+	if err != nil {
+		t.Fatalf("newApp(%q) failed: %v", dir, err)
+	}
+	return a, dir
+}
+
+// testRequest runs one request against h and returns the recorded response.
+func testRequest(t *testing.T, h http.Handler, method, path, credential string, body io.Reader) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(method, path, body)
+	if credential != "" {
+		req.Header.Set("Authorization", "Member "+credential)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestNewApp_EmptyOrMissingFolder(t *testing.T) {
+	cases := map[string]string{
+		"empty folder":   t.TempDir(),
+		"missing folder": filepath.Join(t.TempDir(), "does-not-exist"),
+	}
+	for name, dir := range cases {
+		t.Run(name, func(t *testing.T) {
+			if _, err := newApp(dir); err != nil {
+				t.Fatalf("newApp returned error: %v", err)
+			}
+			info, err := os.Stat(filepath.Join(dir, "members"))
+			if err != nil || !info.IsDir() {
+				t.Fatalf("members folder should exist, stat error: %v", err)
+			}
+		})
+	}
+}
+
+func TestNewApp_CorruptedMemberFile(t *testing.T) {
+	dir := t.TempDir()
+	memberDir := filepath.Join(dir, "members", "m_0123456789abcdef")
+	if err := os.MkdirAll(memberDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(memberDir, "member.json"), []byte("{broken"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := newApp(dir)
+	if err == nil {
+		t.Fatal("expected an error for a corrupted member.json")
+	}
+	if !strings.Contains(err.Error(), "loading members") {
+		t.Fatalf("error should contain %q, got: %v", "loading members", err)
+	}
+}
+
+func TestNewApp_CleansInterruptedUploads(t *testing.T) {
+	a, dir := newTestApp(t)
+	member, _, err := a.members.Add(context.Background(), "Ana")
+	if err != nil {
+		t.Fatalf("members.Add failed: %v", err)
+	}
+
+	tmpDir := filepath.Join(dir, "members", member.ID, "tmp")
+	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	leftover := filepath.Join(tmpDir, "leftover")
+	if err := os.WriteFile(leftover, []byte("partial"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := newApp(dir); err != nil {
+		t.Fatalf("second newApp failed: %v", err)
+	}
+	if _, err := os.Stat(leftover); !os.IsNotExist(err) {
+		t.Fatalf("leftover file should have been removed, stat error: %v", err)
+	}
+}
+
+func TestApiDeps_AllFieldsSet(t *testing.T) {
+	a, _ := newTestApp(t)
+	d := a.apiDeps()
+	if d.Auth == nil || d.BlobWriter == nil || d.BlobReader == nil ||
+		d.SnapshotCreator == nil || d.SnapshotStore == nil {
+		t.Fatalf("apiDeps has a nil field: %+v", d)
+	}
+}
+
+func TestConsoleDeps_MembersSet(t *testing.T) {
+	a, _ := newTestApp(t)
+	if a.consoleDeps().Members == nil {
+		t.Fatal("consoleDeps().Members is nil")
+	}
+}
+
+func TestWiring_FullFlowThroughAPI(t *testing.T) {
+	a, _ := newTestApp(t)
+	member, key, err := a.members.Add(context.Background(), "Ana")
+	if err != nil {
+		t.Fatalf("members.Add failed: %v", err)
+	}
+	cred := member.ID + ":" + key
+	h := api.NewHandler(a.apiDeps())
+
+	rec := testRequest(t, h, http.MethodPut, "/v1/blobs/"+hashTest, cred, strings.NewReader("test"))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("PUT blob: got %d, want 201 (body: %s)", rec.Code, rec.Body)
+	}
+
+	body := `{"folder_name":"docs","label":"first","files":[` +
+		`{"path":"a.txt","size":4,"mod_time":"2026-01-01T00:00:00Z","hash":"` + hashTest + `"}]}`
+	rec = testRequest(t, h, http.MethodPost, "/v1/snapshots", cred, strings.NewReader(body))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST snapshot: got %d, want 201 (body: %s)", rec.Code, rec.Body)
+	}
+	if !strings.Contains(rec.Body.String(), "snap_1") {
+		t.Fatalf("POST snapshot body should contain snap_1, got: %s", rec.Body)
+	}
+
+	rec = testRequest(t, h, http.MethodGet, "/v1/snapshots/snap_1", cred, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET snapshot: got %d, want 200 (body: %s)", rec.Code, rec.Body)
+	}
+
+	rec = testRequest(t, h, http.MethodDelete, "/v1/snapshots/snap_1", cred, nil)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("DELETE snapshot: got %d, want 204 (body: %s)", rec.Code, rec.Body)
+	}
+}
+
+func TestWiring_SnapshotWithMissingBlob(t *testing.T) {
+	a, _ := newTestApp(t)
+	member, key, err := a.members.Add(context.Background(), "Ana")
+	if err != nil {
+		t.Fatalf("members.Add failed: %v", err)
+	}
+	cred := member.ID + ":" + key
+	h := api.NewHandler(a.apiDeps())
+
+	// hashHello was never uploaded.
+	body := `{"folder_name":"docs","label":"first","files":[` +
+		`{"path":"a.txt","size":5,"mod_time":"2026-01-01T00:00:00Z","hash":"` + hashHello + `"}]}`
+	rec := testRequest(t, h, http.MethodPost, "/v1/snapshots", cred, strings.NewReader(body))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("got %d, want 409 (body: %s)", rec.Code, rec.Body)
+	}
+	if !strings.Contains(rec.Body.String(), "MISSING_BLOBS") {
+		t.Fatalf("body should contain MISSING_BLOBS, got: %s", rec.Body)
+	}
+}
+
+func TestWiring_ConsoleAndAPIShareMembers(t *testing.T) {
+	a, _ := newTestApp(t)
+
+	var out bytes.Buffer
+	c := console.New(a.consoleDeps(), strings.NewReader(""), &out)
+	if err := c.Execute(context.Background(), "add-member Ana"); err != nil {
+		t.Fatalf("add-member failed: %v", err)
+	}
+
+	// The console prints: Credential (shown only once): <ID>:<key>
+	match := regexp.MustCompile(`Credential \(shown only once\): (\S+)`).FindStringSubmatch(out.String())
+	if match == nil {
+		t.Fatalf("console output has no credential: %q", out.String())
+	}
+	cred := match[1]
+
+	h := api.NewHandler(a.apiDeps())
+	rec := testRequest(t, h, http.MethodGet, "/v1/snapshots", cred, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /v1/snapshots with console credential: got %d, want 200 (body: %s)", rec.Code, rec.Body)
+	}
+}
+
+func TestNewApp_TwiceOnSameFolderKeepsMembers(t *testing.T) {
+	first, dir := newTestApp(t)
+	member, key, err := first.members.Add(context.Background(), "Ana")
+	if err != nil {
+		t.Fatalf("members.Add failed: %v", err)
+	}
+	cred := member.ID + ":" + key
+
+	second, err := newApp(dir)
+	if err != nil {
+		t.Fatalf("second newApp failed: %v", err)
+	}
+
+	h := api.NewHandler(second.apiDeps())
+	rec := testRequest(t, h, http.MethodGet, "/v1/snapshots", cred, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("credential from first app rejected by second: got %d (body: %s)", rec.Code, rec.Body)
+	}
+}
+
+func TestNoRouteReturns501(t *testing.T) {
+	a, _ := newTestApp(t)
+	member, key, err := a.members.Add(context.Background(), "Ana")
+	if err != nil {
+		t.Fatalf("members.Add failed: %v", err)
+	}
+	cred := member.ID + ":" + key
+	h := api.NewHandler(a.apiDeps())
+
+	routes := []struct {
+		method, path, body string
+	}{
+		{http.MethodPost, "/v1/backup/propose", `{"hashes":[]}`},
+		{http.MethodPut, "/v1/blobs/" + hashTest, "test"},
+		{http.MethodPost, "/v1/snapshots", `{"folder_name":"docs","label":"x","files":[]}`},
+		{http.MethodGet, "/v1/snapshots", ""},
+		{http.MethodGet, "/v1/snapshots/snap_1", ""},
+		{http.MethodGet, "/v1/blobs/" + hashTest, ""},
+		{http.MethodDelete, "/v1/snapshots/snap_1", ""},
+	}
+	for _, r := range routes {
+		t.Run(r.method+" "+r.path, func(t *testing.T) {
+			rec := testRequest(t, h, r.method, r.path, cred, strings.NewReader(r.body))
+			if rec.Code == http.StatusNotImplemented {
+				t.Fatalf("route answered 501 (body: %s)", rec.Body)
+			}
+		})
+	}
+}
