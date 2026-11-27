@@ -56,9 +56,9 @@ func writeServiceError(w http.ResponseWriter, r *http.Request, err error) {
 }
 
 // notImplemented writes the 501 response used by routes that are not done yet.
-func notImplemented(w http.ResponseWriter) {
-	writeError(w, http.StatusNotImplemented, "NOT_IMPLEMENTED", "not implemented")
-}
+//func notImplemented(w http.ResponseWriter) {
+//	writeError(w, http.StatusNotImplemented, "NOT_IMPLEMENTED", "not implemented")
+//}
 
 // decodeJSON reads the request body as one JSON value, up to 32 MiB. Every
 // failure satisfies errors.Is(err, model.ErrInvalidInput).
