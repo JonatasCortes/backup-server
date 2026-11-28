@@ -405,16 +405,27 @@ func TestE2EFullFlow(t *testing.T) {
 // Scenario 2: main errors
 // ---------------------------------------------------------------------------
 
+// e2eWrongCred returns a credential with the real member ID and a key of the
+// same length as the real one, but with the wrong value.
+func e2eWrongCred(cred string) string {
+	id, key, _ := strings.Cut(cred, ":")
+	return id + ":" + strings.Repeat("0", len(key))
+}
+
 func TestE2EErrors(t *testing.T) {
 	s := startE2E(t, t.TempDir())
 	cred := e2eAddMember(t, s, "Ana")
 
-	// Missing header and wrong key must look exactly the same.
-	wrong := e2eID(cred) + ":" + strings.Repeat("0", 32)
+	// Missing header and wrong key must look exactly the same, on every route.
+	wrong := e2eWrongCred(cred)
 	routes := []struct{ method, path, body string }{
 		{"GET", "/v1/snapshots", ""},
+		{"POST", "/v1/snapshots", `{"folder_name":"F","files":[]}`},
+		{"GET", "/v1/snapshots/snap_1", ""},
+		{"DELETE", "/v1/snapshots/snap_1", ""},
 		{"POST", "/v1/backup/propose", `{"hashes":[]}`},
 		{"PUT", "/v1/blobs/" + hashTest, "test"},
+		{"GET", "/v1/blobs/" + hashTest, ""},
 	}
 	for _, rt := range routes {
 		noHeader := e2eDo(t, s, rt.method, rt.path, "", rt.body)
@@ -631,10 +642,10 @@ func TestE2EBigAndConcurrent(t *testing.T) {
 		var wg sync.WaitGroup
 		for i := 0; i < n; i++ {
 			wg.Add(1)
-			go func() {
+			go func(i int) {
 				defer wg.Done()
 				resps[i], errs[i] = e2eRaw(s, "POST", "/v1/snapshots", cred, bytes.NewReader(body))
-			}()
+			}(i)
 		}
 		wg.Wait()
 
@@ -666,10 +677,10 @@ func TestE2EBigAndConcurrent(t *testing.T) {
 		var wg sync.WaitGroup
 		for i := 0; i < n; i++ {
 			wg.Add(1)
-			go func() {
+			go func(i int) {
 				defer wg.Done()
 				resps[i], errs[i] = e2eRaw(s, "PUT", "/v1/blobs/"+hashHello, cred, strings.NewReader("hello"))
-			}()
+			}(i)
 		}
 		wg.Wait()
 		for i := 0; i < n; i++ {
